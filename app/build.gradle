@@ -1,0 +1,41 @@
+plugins {
+    id 'java'
+    id 'org.springframework.boot' version '3.5.14'
+}
+
+group = 'com.example'
+version = '1.0'
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(17)
+    }
+}
+
+// Bundle the Gradle project version into META-INF/build-info.properties so it
+// is exposed at runtime via the BuildProperties bean (works for bootRun and
+// the packaged jar alike).
+springBoot {
+    buildInfo()
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    // Native Gradle BOM import — replaces the io.spring.dependency-management
+    // plugin, which is not Gradle 9 compatible. Supplies managed versions for
+    // the versionless Spring Boot starters below.
+    implementation platform('org.springframework.boot:spring-boot-dependencies:3.5.14')
+
+    implementation 'org.springframework.boot:spring-boot-starter-web'
+    implementation 'net.logstash.logback:logstash-logback-encoder:7.4'
+    implementation 'com.mysql:mysql-connector-j:8.3.0'
+
+    testImplementation 'org.springframework.boot:spring-boot-starter-test'
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+}
