@@ -1,8 +1,4 @@
-# Module 15 - Configuration Management with Ansible
-
-This repository contains a demo project created as part of my **DevOps studies** in the [TechWorld with Nana – DevOps Bootcamp](https://www.techworld-with-nana.com/devops-bootcamp).
-
-**Demo Project:** Ansible & Docker
+# Ansible & Docker
 
 **Technologies used:** Ansible, AWS, Docker, Terraform, Linux
 
@@ -15,7 +11,9 @@ This repository contains a demo project created as part of my **DevOps studies**
 
 ## Prerequisites
 
-- **Ansible** installed on your local control machine. Ansible runs *from here* — it connects to the server over SSH and does the work remotely; nothing needs to be pre-installed on the target.
+Everything runs from your **local control machine**: Terraform provisions the AWS infrastructure, then Ansible configures the server remotely over SSH. You'll need:
+
+- **Ansible** — connects to the server over SSH and does the work remotely; nothing needs to be pre-installed on the target.
 
   macOS (Homebrew):
   ```sh
@@ -34,51 +32,62 @@ This repository contains a demo project created as part of my **DevOps studies**
 
 ---
 
-Overview
+## Overview
 
 ![](./images/overview.png)
 
 
-### Create AWS EC2 Instance with Terraform
+### 1. Create the AWS EC2 instance with Terraform
 
 
-Create terraform vars file:
+Create the Terraform variables file:
 
 ```sh
 cp terraform.tfvars.example terraform.tfvars
 ```
 
-Set your variables
-
-To get your IP:
+Edit `terraform.tfvars` and set your variables. Restrict SSH access to your own machine by setting `my_ip` — to find your public IP:
 ```sh
 curl https://checkip.amazonaws.com
 ```
+(append `/32` to it, e.g. `203.0.113.7/32`).
 
 
-Run
+Provision the infrastructure:
 ```sh
 terraform init
 terraform apply
 ```
+Terraform prints the instance's public IP as the `server-ip` output — you'll need it for the inventory file next.
 
 ![](./images/terraform-apply.png)
 
-### Configure Inventory file to connect to AWS EC2 Instance
+### 2. Configure the inventory file to connect to the EC2 instance
+
+Ansible reads its target hosts from the inventory file declared in [ansible.cfg](./ansible.cfg) (`inventory = hosts`). Create yours from the example:
 
 ```sh
 cp hosts.example hosts
 ```
 
-Set your EC2 instance IP address
+Set the `server-ip` from the previous step as the host address. The entry also tells Ansible which SSH user and private key to connect with:
 
-- Create vars file
+```ini
+[docker_server]
+<server-ip> ansible_user=ec2-user ansible_ssh_private_key_file=~/.ssh/id_rsa
+```
+
+> 📖 See the [inventory guide](https://docs.ansible.com/ansible/latest/inventory_guide/intro_inventory.html) for the full set of connection variables.
+
+Create the variables file that holds your Docker Hub credentials (used later by the login task):
 
 ```sh
 cp project-vars.example project-vars
 ```
 
-### Install Docker
+---
+
+### 3. Install Docker
 
 ```yaml
 ---
@@ -93,6 +102,8 @@ cp project-vars.example project-vars
         state: present
 ```
 
+> 📖 [`ansible.builtin.yum`](https://docs.ansible.com/ansible/latest/collections/ansible/builtin/yum_module.html) installs the package. On Amazon Linux 2023 `yum` transparently maps to [`ansible.builtin.dnf`](https://docs.ansible.com/ansible/latest/collections/ansible/builtin/dnf_module.html), so either works. `become: yes` runs the task as root via `sudo`, which package installation requires — see [privilege escalation](https://docs.ansible.com/ansible/latest/playbook_guide/playbooks_privilege_escalation.html).
+
 Run
 ```sh
 ansible-playbook deploy-docker-ec2-user.yaml
@@ -100,7 +111,7 @@ ansible-playbook deploy-docker-ec2-user.yaml
 
 ![](./images/install-docker.png)
 
-### Install docker-compose
+### 4. Install Docker Compose
 
 ```yaml
 - name: Install Docker-compose
@@ -120,12 +131,14 @@ ansible-playbook deploy-docker-ec2-user.yaml
         mode: +x
 ```
 
+> 📖 [`ansible.builtin.file`](https://docs.ansible.com/ansible/latest/collections/ansible/builtin/file_module.html) creates the CLI-plugins directory; [`ansible.builtin.shell`](https://docs.ansible.com/ansible/latest/collections/ansible/builtin/shell_module.html) captures the CPU architecture (`x86_64`/`aarch64`) and saves it with `register`; [`ansible.builtin.get_url`](https://docs.ansible.com/ansible/latest/collections/ansible/builtin/get_url_module.html) downloads the matching Compose binary into Docker's plugin folder. The `{{ remote_arch.stdout }}` placeholder is a [registered-variable lookup](https://docs.ansible.com/ansible/latest/playbook_guide/playbooks_variables.html#registering-variables).
+
 Run
 ```sh
 ansible-playbook deploy-docker-ec2-user.yaml
 ```
 
-Check installation on the instance:
+Check the installation on the instance:
 
 ```sh
 docker compose version
@@ -133,7 +146,7 @@ docker compose version
 
 ![](./images/docker-compose-version.png)
 
-### Start docker daemon
+### 5. Start the Docker daemon
 
 ```yaml
 - name: Start docker
@@ -146,12 +159,14 @@ docker compose version
         state: started
 ```
 
+> 📖 [`ansible.builtin.systemd`](https://docs.ansible.com/ansible/latest/collections/ansible/builtin/systemd_module.html) (also available as `systemd_service`) controls services through systemd; `state: started` brings the Docker daemon up and is a no-op if it's already running.
+
 To check:
 ```sh
 sudo docker ps
 ```
 
-### Add ec2-user to docker group
+### 6. Add ec2-user to the docker group
 
 ```yaml
 - name: Add ec2-user to docker group
@@ -167,7 +182,11 @@ sudo docker ps
       meta: reset_connection
 ```
 
-Test docker - Option 1
+> 📖 [`ansible.builtin.user`](https://docs.ansible.com/ansible/latest/collections/ansible/builtin/user_module.html) adds `ec2-user` to the `docker` group (`append: yes` keeps existing group memberships) so Docker can run without `sudo`. Group membership only takes effect on a fresh login, so [`ansible.builtin.meta`](https://docs.ansible.com/ansible/latest/collections/ansible/builtin/meta_module.html)`: reset_connection` drops and re-opens the SSH connection before later tasks rely on it.
+
+You can verify Docker works by pulling an image — either by shelling out to the `docker` CLI, or via the dedicated Docker module:
+
+Test docker — Option 1 (run the CLI directly)
 
 ```yaml
 - name: Test docker pull
@@ -179,7 +198,9 @@ Test docker - Option 1
     - debug: msg={{pull_status.stdout_lines}}
 ```
 
-Test docker - Option 2
+> 📖 [`ansible.builtin.command`](https://docs.ansible.com/ansible/latest/collections/ansible/builtin/command_module.html) runs `docker pull` and `register`s the output; [`ansible.builtin.debug`](https://docs.ansible.com/ansible/latest/collections/ansible/builtin/debug_module.html) prints it.
+
+Test docker — Option 2 (declarative, preferred)
 
 ```yaml
 - name: Test docker pull
@@ -193,17 +214,19 @@ Test docker - Option 2
     - debug: msg={{pull_status}}
 ```
 
+> 📖 [`community.docker.docker_image`](https://docs.ansible.com/ansible/latest/collections/community/docker/docker_image_module.html) manages images declaratively and is idempotent — preferable to wrapping the CLI in `command`.
+
 ![](./images/append-docker-group.png)
 
-To check, connect using ec2-user. Run (should work without sudo):
+To check, connect as `ec2-user` and run (this should now work without `sudo`):
 ```sh
 docker ps
 ```
 
-### Start docker containers
+### 7. Start the Docker containers
 
 
-- Push app image to your private dockerhub repo
+- Push the app image to your private Docker Hub repo
 
 ```sh
 cd app
@@ -222,7 +245,9 @@ docker buildx build \
 
 ![](./images/dockerhub.png)
 
-Update [docker-compose.yaml](./app/docker-compose.yaml) with an app image from you private docker repo
+The multi-platform build above (`linux/amd64,linux/arm64`) means the same image runs whether your EC2 instance is x86 or ARM.
+
+Update [docker-compose.yaml](./app/docker-compose.yaml) to reference the app image from your private Docker repo:
 
 ```yaml
 version: '3'
@@ -231,7 +256,7 @@ services:
     image: <your-docker-username>/app:1.0
 ```
 
-- Copy docker-compose file to server and start docker container
+- Copy the compose file to the server and start the container
 
 ```yaml
 - name: Start docker containers
@@ -253,6 +278,8 @@ services:
         state: present
 ```
 
+> 📖 [`ansible.builtin.copy`](https://docs.ansible.com/ansible/latest/collections/ansible/builtin/copy_module.html) uploads the compose file to the server; [`community.docker.docker_login`](https://docs.ansible.com/ansible/latest/collections/community/docker/docker_login_module.html) authenticates to Docker Hub so the private image can be pulled; [`community.docker.docker_compose_v2`](https://docs.ansible.com/ansible/latest/collections/community/docker/docker_compose_v2_module.html) brings the stack up (`state: present` ≈ `docker compose up`). The `docker_username`/`docker_password` values come from `project-vars` via [`vars_files`](https://docs.ansible.com/ansible/latest/playbook_guide/playbooks_variables.html#defining-variables-in-files).
+
 ![](./images/start-docker-container.png)
 
 Check container status:
@@ -261,21 +288,23 @@ docker ps
 ```
 ![](./images/docker-ps.png)
 
-Check app in the browser:
+Open the app in the browser (port `8080` is opened by the security group in [main.tf](./main.tf)):
 ```sh
 http://<ec2-public-ip>:8080
 ```
 
 ![](./images/app.png)
 
-### Run everything again on a new ec2 instance for double check
+### 8. Run everything again on a fresh EC2 instance as a double check
+
+Tearing the instance down and rebuilding it proves the playbook works from scratch on a clean machine — the real test of an idempotent, repeatable setup.
 
 ```sh
 terraform destroy -auto-approve
 terraform apply -auto-approve
 ```
 
-Update `hosts` file with a new server-ip
+Update the `hosts` file with the new `server-ip` (the previous instance's IP no longer exists):
 
 ![](./images/server-ip.png)
 
@@ -291,25 +320,23 @@ Check container status:
 docker ps
 ```
 
-### Try to run ansible using custom app user
+### 9. Run the playbook as a custom app user
 
-- Recreate instance again:
+- Recreate the instance once more:
 
 ```sh
 terraform destroy -auto-approve
 terraform apply -auto-approve
 ```
 
-Update `hosts` file with a new server-ip
-
-Then, run
+Update the `hosts` file with the new `server-ip`, then run:
 ```sh
 ansible-playbook deploy-docker-app-user.yaml
 ```
 
 ![](./images/deploy-app-user.png)
 
-Check:
+Check — switch to `app-user` and confirm the container is running:
 
 ```sh
 sudo su app-user
@@ -317,3 +344,6 @@ docker ps
 ```
 
 ![](./images/app-user.png)
+
+---
+Reference: https://www.techworld-with-nana.com/devops-bootcamp
